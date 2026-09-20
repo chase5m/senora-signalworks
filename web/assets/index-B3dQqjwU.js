@@ -13852,7 +13852,8 @@ function ChaseNormalizeStation(station) {
     ...station,
     cohostNames: station.cohostNames === void 0 ? [] : ChaseNormalizeList(station.cohostNames),
     queue: station.queue === void 0 ? void 0 : ChaseNormalizeList(station.queue),
-    nowPlaying: station.nowPlaying ?? null
+    nowPlaying: station.nowPlaying ?? null,
+    pendingCalls: station.pendingCalls === void 0 ? station.pendingCall ? [station.pendingCall] : [] : ChaseNormalizeList(station.pendingCalls)
   };
 }
 function ChaseNormalizeCall(value) {
@@ -13860,6 +13861,11 @@ function ChaseNormalizeCall(value) {
   if (chaseCall && typeof chaseCall === "object" && (chaseCall.state === "ringing" || chaseCall.state === "onair"))
     return {
       state: chaseCall.state,
+      callId: Number.isInteger(chaseCall.callId) && Number(chaseCall.callId) > 0 ? chaseCall.callId : void 0,
+      queuePosition: Number.isInteger(chaseCall.queuePosition) ? chaseCall.queuePosition : void 0,
+      queueCount: Number.isInteger(chaseCall.queueCount) ? chaseCall.queueCount : void 0,
+      expiresAt: Number.isFinite(chaseCall.expiresAt) ? chaseCall.expiresAt : void 0,
+      ringSeconds: Number.isFinite(chaseCall.ringSeconds) ? chaseCall.ringSeconds : void 0,
       stationId: Number.isFinite(chaseCall.stationId) ? chaseCall.stationId : void 0,
       stationName: typeof chaseCall.stationName === "string" ? chaseCall.stationName : void 0
     };
@@ -13898,7 +13904,7 @@ function ChaseNormalizeSnapshot(value) {
 }
 async function ChasePost(endpoint, data = {}) {
   if (chasePreview) {
-    const chaseDemo = await __vitePreload(() => import("./preview-B1WS_ltq.js"), true ? [] : void 0, import.meta.url);
+    const chaseDemo = await __vitePreload(() => import("./preview-BZm3D0EY.js"), true ? [] : void 0, import.meta.url);
     return chaseDemo.ChasePreviewPost(endpoint, data);
   }
   const chasePhoneResource = new URLSearchParams(window.location.search).get("resource");
@@ -14352,7 +14358,7 @@ function ChaseNormalizeIncomingCall(value) {
   if (!value || typeof value !== "object")
     return null;
   const chaseCall = value;
-  if (!Number.isFinite(chaseCall.callId) || !Number.isFinite(chaseCall.stationId))
+  if (!Number.isInteger(chaseCall.callId) || Number(chaseCall.callId) <= 0 || !Number.isInteger(chaseCall.stationId) || Number(chaseCall.stationId) <= 0)
     return null;
   return {
     callId: Number(chaseCall.callId),
@@ -14361,6 +14367,7 @@ function ChaseNormalizeIncomingCall(value) {
     stationName: typeof chaseCall.stationName === "string" ? chaseCall.stationName : "Your station",
     ringSeconds: Number.isFinite(chaseCall.ringSeconds) ? Math.max(1, Number(chaseCall.ringSeconds)) : 30,
     receivedAt: Date.now(),
+    queueCount: Number.isInteger(chaseCall.queueCount) ? Math.max(1, Number(chaseCall.queueCount)) : 1,
     acceptKey: typeof chaseCall.acceptKey === "string" && chaseCall.acceptKey.trim() ? chaseCall.acceptKey.trim() : void 0,
     declineKey: typeof chaseCall.declineKey === "string" && chaseCall.declineKey.trim() ? chaseCall.declineKey.trim() : void 0
   };
@@ -14376,7 +14383,7 @@ function ChaseCallPopup({ call, acceptKey, declineKey, listenKeys, busy, action 
       return;
     function ChaseCallKeys(chaseEvent) {
       const chaseTarget = chaseEvent.target;
-      if (chaseEvent.defaultPrevented || chaseTarget?.tagName === "INPUT" || chaseTarget?.tagName === "TEXTAREA" || chaseTarget?.tagName === "SELECT")
+      if (busy || chaseEvent.repeat || Date.now() - call.receivedAt >= call.ringSeconds * 1e3 || chaseEvent.defaultPrevented || chaseTarget?.isContentEditable || chaseTarget?.tagName === "INPUT" || chaseTarget?.tagName === "TEXTAREA" || chaseTarget?.tagName === "SELECT")
         return;
       const chaseKey = chaseEvent.key.toUpperCase();
       if (chaseKey === acceptKey.toUpperCase()) {
@@ -14389,7 +14396,16 @@ function ChaseCallPopup({ call, acceptKey, declineKey, listenKeys, busy, action 
     }
     window.addEventListener("keydown", ChaseCallKeys);
     return () => window.removeEventListener("keydown", ChaseCallKeys);
-  }, [listenKeys, acceptKey, declineKey, action, call.callId]);
+  }, [
+    listenKeys,
+    acceptKey,
+    declineKey,
+    action,
+    call.callId,
+    call.receivedAt,
+    call.ringSeconds,
+    busy
+  ]);
   const chaseRemaining = Math.max(0, Math.ceil(call.ringSeconds - (chaseNow - call.receivedAt) / 1e3));
   return jsxRuntimeExports.jsx("div", { className: "chase-call-popup-layer", children: jsxRuntimeExports.jsxs("div", {
     className: "chase-call-popup",
@@ -14401,7 +14417,11 @@ function ChaseCallPopup({ call, acceptKey, declineKey, listenKeys, busy, action 
         jsxRuntimeExports.jsxs("div", { children: [
           jsxRuntimeExports.jsx("span", { className: "chase-eyebrow", children: "INCOMING CALL" }),
           jsxRuntimeExports.jsx("strong", { children: call.callerName }),
-          jsxRuntimeExports.jsx("span", { children: call.stationName })
+          jsxRuntimeExports.jsx("span", { children: call.stationName }),
+          (call.queueCount || 0) > 1 ? jsxRuntimeExports.jsxs("small", { children: [
+            call.queueCount,
+            " callers waiting"
+          ] }) : null
         ] }),
         jsxRuntimeExports.jsxs("span", { className: "chase-call-popup-timer", "aria-live": "off", children: [
           chaseRemaining,
@@ -14411,7 +14431,7 @@ function ChaseCallPopup({ call, acceptKey, declineKey, listenKeys, busy, action 
       jsxRuntimeExports.jsxs("div", { className: "chase-call-popup-actions", children: [
         jsxRuntimeExports.jsxs("button", {
           className: "chase-button chase-primary",
-          disabled: busy,
+          disabled: busy || chaseRemaining === 0,
           onClick: () => void action("answerCall", { callId: call.callId, accept: true }),
           children: [
             jsxRuntimeExports.jsx(ChaseIcon, { name: "check", size: 16 }),
@@ -14421,7 +14441,7 @@ function ChaseCallPopup({ call, acceptKey, declineKey, listenKeys, busy, action 
         }),
         jsxRuntimeExports.jsxs("button", {
           className: "chase-button chase-danger",
-          disabled: busy,
+          disabled: busy || chaseRemaining === 0,
           onClick: () => void action("answerCall", { callId: call.callId, accept: false }),
           children: [
             jsxRuntimeExports.jsx(ChaseIcon, { name: "close", size: 16 }),
@@ -14433,6 +14453,48 @@ function ChaseCallPopup({ call, acceptKey, declineKey, listenKeys, busy, action 
     ]
   }) });
 }
+function ChaseCallQueue({ station, isHost, action, busy }) {
+  const chaseCalls = station.pendingCalls || (station.pendingCall ? [station.pendingCall] : []);
+  if (!station.canManage || chaseCalls.length === 0)
+    return null;
+  return jsxRuntimeExports.jsxs("section", { className: "chase-call-queue", "aria-label": "Waiting callers", children: [
+    jsxRuntimeExports.jsxs("div", { className: "chase-call-queue-heading", children: [
+      jsxRuntimeExports.jsxs("h3", { children: [
+        "Waiting callers ",
+        jsxRuntimeExports.jsx("span", { children: chaseCalls.length })
+      ] }),
+      jsxRuntimeExports.jsx("p", { children: !isHost ? "The host manages incoming calls." : station.caller ? "End the current call before taking another." : "Choose a listener to bring on air." })
+    ] }),
+    jsxRuntimeExports.jsx("ol", { children: chaseCalls.map((chaseCall) => jsxRuntimeExports.jsxs("li", { children: [
+      jsxRuntimeExports.jsxs("span", { children: [
+        jsxRuntimeExports.jsx(ChaseIcon, { name: "phone", size: 18 }),
+        jsxRuntimeExports.jsx("strong", { children: chaseCall.callerName })
+      ] }),
+      jsxRuntimeExports.jsxs("div", { children: [
+        jsxRuntimeExports.jsx("button", {
+          className: "chase-button chase-primary",
+          "aria-label": `Accept call from ${chaseCall.callerName}`,
+          disabled: busy || !isHost || Boolean(station.caller) || !station.micLive,
+          onClick: () => void action("answerCall", {
+            callId: chaseCall.callId,
+            accept: true
+          }),
+          children: "Accept"
+        }),
+        jsxRuntimeExports.jsx("button", {
+          className: "chase-button chase-secondary",
+          "aria-label": `Decline call from ${chaseCall.callerName}`,
+          disabled: busy || !isHost,
+          onClick: () => void action("answerCall", {
+            callId: chaseCall.callId,
+            accept: false
+          }),
+          children: "Decline"
+        })
+      ] })
+    ] }, chaseCall.callId)) })
+  ] });
+}
 function ChaseCallControls({ snapshot, station, action, busy, placed }) {
   const chaseCall = snapshot.viewer.call;
   const chaseTunedId = placed ? placed.stationId ?? null : snapshot.tunedStationId;
@@ -14442,14 +14504,14 @@ function ChaseCallControls({ snapshot, station, action, busy, placed }) {
     return jsxRuntimeExports.jsxs("div", { className: "chase-call-controls chase-call-ringing", role: "status", children: [
       jsxRuntimeExports.jsxs("span", { children: [
         jsxRuntimeExports.jsx(ChaseIcon, { name: "phone", size: 17 }),
-        "Calling",
-        chaseCall.stationName ? ` ${chaseCall.stationName}` : "",
-        "…"
+        "Waiting for ",
+        chaseCall.stationName || "the host",
+        chaseCall.queuePosition ? ` · ${chaseCall.queuePosition} in queue` : "…"
       ] }),
       jsxRuntimeExports.jsx("button", {
         className: "chase-button chase-secondary",
         disabled: busy,
-        onClick: () => void action("endCall", {}, "Call cancelled."),
+        onClick: () => void action("endCall", { callId: chaseCall.callId }, "Call cancelled."),
         children: "Cancel"
       })
     ] });
@@ -14463,7 +14525,7 @@ function ChaseCallControls({ snapshot, station, action, busy, placed }) {
       jsxRuntimeExports.jsx("button", {
         className: "chase-button chase-danger",
         disabled: busy,
-        onClick: () => void action("endCall", {}, "Call ended."),
+        onClick: () => void action("endCall", { callId: chaseCall.callId }, "Call ended."),
         children: "Hang up"
       })
     ] });
@@ -15224,7 +15286,7 @@ function ChaseStudioPeople({ station, action, busy }) {
       jsxRuntimeExports.jsx("button", {
         className: "chase-text-button",
         disabled: busy || !station.canManage,
-        onClick: () => void action("endCall", {}, "Caller disconnected."),
+        onClick: () => void action("endCall", { callId: station.caller?.callId }, "Caller disconnected."),
         children: "Hang up caller"
       })
     ] }) : null
@@ -15421,7 +15483,13 @@ function ChaseConsole({ snapshot, station, action, busy, equipment, music, speec
           })
         ] }, track.id)),
         !upcoming.length ? jsxRuntimeExports.jsx("p", { children: queue.length ? "No further tracks queued." : "Your queue is empty. Add a track in Music." }) : null
-      ] })
+      ] }),
+      jsxRuntimeExports.jsx(ChaseCallQueue, {
+        station,
+        isHost: snapshot.viewer.isHost === true,
+        action,
+        busy
+      })
     ] }),
     jsxRuntimeExports.jsxs("div", { className: "chase-studio-console-side", children: [
       jsxRuntimeExports.jsx(ChaseTransmitter, {
@@ -17707,6 +17775,12 @@ function ChasePhoneStudio({ snapshot, action, busy, speech, talk, talkKey }) {
       talk,
       talkKey
     }),
+    jsxRuntimeExports.jsx(ChaseCallQueue, {
+      station: chaseMine,
+      isHost: snapshot.viewer.isHost === true,
+      action,
+      busy
+    }),
     jsxRuntimeExports.jsx(ChasePhoneSection, {
       eyebrow: "Playlist",
       title: "Music queue",
@@ -17969,6 +18043,7 @@ function ChaseApp() {
   const chasePreviewTimerRef = reactExports.useRef(void 0);
   const chaseViewRef = reactExports.useRef("listen");
   const chaseGenerationRef = reactExports.useRef(0);
+  const chaseCallRevisionRef = reactExports.useRef(0);
   const chasePanelRef = reactExports.useRef(null);
   const chaseMainRef = reactExports.useRef(null);
   const chaseTalkQueueRef = reactExports.useRef(Promise.resolve());
@@ -18057,7 +18132,7 @@ function ChaseApp() {
       ChaseNotify(chaseLoadFailed ? "This cartridge could not be loaded." : "Audio is paused. Click inside the receiver to enable sound.", "error");
     }
   }, [ChaseNotify]);
-  const ChaseApplySnapshot = reactExports.useCallback((data) => {
+  const ChaseApplySnapshot = reactExports.useCallback((data, callRevision) => {
     const chaseData = ChaseNormalizeSnapshot(data);
     chaseSetSnapshot(chaseData);
     if (!chaseData.mine || chaseData.viewer.canOperate === false)
@@ -18069,7 +18144,8 @@ function ChaseApp() {
       chaseSetSpeechHud(chaseData.config.speech.hud !== false);
     }
     chaseSetError("");
-    chaseSetCallOverride(null);
+    if (callRevision === void 0 || callRevision === chaseCallRevisionRef.current)
+      chaseSetCallOverride(null);
     if (typeof chaseData.volume === "number") {
       const chaseValue = Math.max(0, Math.min(100, chaseData.volume));
       chaseSetVolume(chaseValue);
@@ -18081,6 +18157,7 @@ function ChaseApp() {
   }, [ChaseApplyOutputVolume, ChaseStopPreviewAudio]);
   const ChaseBootstrap = reactExports.useCallback(async () => {
     const chaseGeneration = ++chaseGenerationRef.current;
+    const chaseCallRevision = chaseCallRevisionRef.current;
     chaseSetLoading(true);
     chaseSetError("");
     try {
@@ -18088,7 +18165,7 @@ function ChaseApp() {
         view: chasePhone ? "listen" : chaseViewRef.current
       });
       if (chaseGeneration === chaseGenerationRef.current)
-        ChaseApplySnapshot(chaseData);
+        ChaseApplySnapshot(chaseData, chaseCallRevision);
     } catch (chaseFailure) {
       if (chaseGeneration === chaseGenerationRef.current)
         chaseSetError(ChaseError(chaseFailure));
@@ -18111,6 +18188,7 @@ function ChaseApp() {
     if (chaseBusyRef.current)
       return false;
     const chaseGeneration = ++chaseGenerationRef.current;
+    const chaseCallRevision = chaseCallRevisionRef.current;
     chaseBusyRef.current = true;
     chaseSetLoading(false);
     chaseSetBusy(true);
@@ -18121,9 +18199,9 @@ function ChaseApp() {
         data
       });
       if (chaseGeneration === chaseGenerationRef.current)
-        ChaseApplySnapshot(chaseData);
+        ChaseApplySnapshot(chaseData, chaseCallRevision);
       if (action === "answerCall")
-        chaseSetIncomingCall(null);
+        chaseSetIncomingCall((current) => current?.callId === data.callId ? null : current);
       if (message)
         ChaseNotify(message, "success");
       if (action === "pickupRadio" && chaseReceiver === "placed")
@@ -18143,6 +18221,21 @@ function ChaseApp() {
         ChaseNotify(ChaseError(chaseFailure), "error");
     });
   }, [ChaseNotify]);
+  reactExports.useEffect(() => {
+    function ChaseReleaseTalk() {
+      ChaseTalk(false);
+    }
+    function ChaseVisibilityChanged() {
+      if (document.hidden)
+        ChaseReleaseTalk();
+    }
+    window.addEventListener("blur", ChaseReleaseTalk);
+    document.addEventListener("visibilitychange", ChaseVisibilityChanged);
+    return () => {
+      window.removeEventListener("blur", ChaseReleaseTalk);
+      document.removeEventListener("visibilitychange", ChaseVisibilityChanged);
+    };
+  }, [ChaseTalk]);
   async function ChaseSaveVolume() {
     try {
       await ChasePost("volume", { volume: chaseVolumeRef.current });
@@ -18275,15 +18368,10 @@ function ChaseApp() {
       } else if (chaseData.type === "chase_bootleg:incomingCall") {
         chaseSetIncomingCall(ChaseNormalizeIncomingCall(chaseData.data));
       } else if (chaseData.type === "chase_bootleg:callState") {
-        const chaseState = chaseData.data?.state;
-        if (chaseState === "onair" || chaseState === "ringing")
-          chaseSetCallOverride({
-            state: chaseState,
-            stationId: Number.isFinite(chaseData.data.stationId) ? chaseData.data.stationId : void 0,
-            stationName: typeof chaseData.data.stationName === "string" ? chaseData.data.stationName : void 0
-          });
-        else if (["idle", "declined", "ended"].includes(chaseState))
-          chaseSetCallOverride({ state: "idle" });
+        if (!["ringing", "onair", "ended", "declined"].includes(chaseData.data?.state))
+          return;
+        chaseCallRevisionRef.current += 1;
+        chaseSetCallOverride(ChaseNormalizeCall(chaseData.data));
       } else if (chaseData.type === "chase_bootleg:audio" && (chaseData.provider === "youtube" || chaseData.provider === "soundcloud") && typeof chaseData.url === "string" && !chasePreview && !chasePhone) {
         const chaseStarted = Number(chaseData.startedAt);
         const chaseStartedSeconds = Number.isFinite(chaseStarted) ? chaseStarted > 1e12 ? chaseStarted / 1e3 : chaseStarted : null;

@@ -38,17 +38,76 @@ function ChaseBootlegServer.ChaseNextCallId()
 end
 
 function ChaseBootlegServer.ChaseCallState(entry, station, state)
-    if GetPlayerName(entry.source) then
-        TriggerClientEvent('chase_bootleg:client:callState', entry.source, { state = state, stationId = station.id, stationName = station.name })
+    if server.ChaseCurrent(entry.identity) and GetPlayerName(entry.source) then
+        TriggerClientEvent('chase_bootleg:client:callState', entry.source, { state = state, callId = entry.callId,
+            stationId = station.id, stationName = station.name, queuePosition = state == 'ringing' and entry.queuePosition or nil,
+            queueCount = state == 'ringing' and #server.ChasePendingCalls(station) or nil,
+            expiresAt = state == 'ringing' and entry.createdAt + (config.Calls and config.Calls.ringSeconds or 30) or nil,
+            ringSeconds = state == 'ringing' and math.max(0, entry.createdAt + (config.Calls and config.Calls.ringSeconds or 30) - os.time()) or nil })
     end
 end
 
-function ChaseBootlegServer.ChaseDeclineCall(station, state)
-    local pending = station.pendingCall
+function ChaseBootlegServer.ChasePendingCalls(station)
+    if not station.pendingCalls then station.pendingCalls = station.pendingCall and { station.pendingCall } or {} end
+    return station.pendingCalls
+end
+
+function ChaseBootlegServer.ChasePendingCall(station, callId)
+    for index, entry in ipairs(server.ChasePendingCalls(station)) do
+        if entry.callId == callId then return entry, index end
+    end
+end
+
+function ChaseBootlegServer.ChasePendingCallView(entry)
+    local expiresAt = entry.createdAt + (config.Calls and config.Calls.ringSeconds or 30)
+    return { callId = entry.callId, callerName = entry.name, createdAt = entry.createdAt,
+        expiresAt = expiresAt, ringSeconds = math.max(0, expiresAt - os.time()) }
+end
+
+function ChaseBootlegServer.ChaseSyncCallQueue(station)
+    local queue = server.ChasePendingCalls(station)
+    station.pendingCall = queue[1]
+    local pending = not station.caller and queue[1] or nil
+    local host = station.host
+    local signature = ('%s:%s:%s'):format(host or 0, pending and pending.callId or 0, #queue)
+    if station.callPromptHost and station.callPromptHost ~= host and GetPlayerName(station.callPromptHost) then
+        TriggerClientEvent('chase_bootleg:client:incomingCall', station.callPromptHost, nil)
+    end
+    if signature ~= station.callPromptSignature then
+        station.callPromptHost, station.callPromptSignature = host, signature
+        if host and GetPlayerName(host) then
+            local payload = pending and server.ChasePendingCallView(pending) or nil
+            if payload then
+                local calls = config.Calls or {}
+                payload.stationId, payload.stationName, payload.queueCount = station.id, station.name, #queue
+                payload.acceptKey, payload.declineKey = calls.acceptKey or 'Y', calls.declineKey or 'U'
+            end
+            TriggerClientEvent('chase_bootleg:client:incomingCall', host, payload)
+        end
+    end
+    for position, entry in ipairs(queue) do
+        if entry.queuePosition ~= position or entry.queueCount ~= #queue then
+            entry.queuePosition, entry.queueCount = position, #queue
+            server.ChaseCallState(entry, station, 'ringing')
+        end
+    end
+end
+
+function ChaseBootlegServer.ChaseDeclineCall(station, state, callId)
+    local queue = server.ChasePendingCalls(station)
+    local pending, index = queue[1], 1
+    if callId ~= nil then pending, index = server.ChasePendingCall(station, callId) end
     if not pending then return end
-    station.pendingCall = nil
-    if station.host and GetPlayerName(station.host) then TriggerClientEvent('chase_bootleg:client:incomingCall', station.host, nil) end
+    table.remove(queue, index)
     server.ChaseCallState(pending, station, state or 'declined')
+    server.ChaseSyncCallQueue(station)
+end
+
+function ChaseBootlegServer.ChaseClearPendingCalls(station, state)
+    local queue = server.ChasePendingCalls(station)
+    station.pendingCalls, station.pendingCall = {}, nil
+    for _, entry in ipairs(queue) do server.ChaseCallState(entry, station, state or 'ended') end
+    server.ChaseSyncCallQueue(station)
 end
 
 function ChaseBootlegServer.ChaseSpeechSources(station)
@@ -77,6 +136,7 @@ function ChaseBootlegServer.ChaseEndCall(station)
     server.ChaseSpeechSources(station)[caller.source] = nil
     ChaseBootlegVoice.ChaseClearRoute(caller.source)
     server.ChaseCallState(caller, station, 'ended')
+    server.ChaseSyncCallQueue(station)
 end
 
 function ChaseBootlegServer.ChaseRemoveCoHost(station, index)
@@ -88,7 +148,7 @@ end
 
 function ChaseBootlegServer.ChaseStopMicrophone(station)
     server.ChaseClearSpeech(station)
-    server.ChaseDeclineCall(station)
+    server.ChaseClearPendingCalls(station)
     server.ChaseEndCall(station)
     for index = #server.ChaseCoHosts(station), 1, -1 do server.ChaseRemoveCoHost(station, index) end
     if station.host then ChaseBootlegVoice.ChaseClearRoute(station.host) end
@@ -102,7 +162,7 @@ end
 function ChaseBootlegServer.ChaseReplaceHost(station)
     local promoted = table.remove(server.ChaseCoHosts(station), 1)
     if not promoted then return server.ChaseStopMicrophone(station) end
-    server.ChaseDeclineCall(station)
+    server.ChaseClearPendingCalls(station)
     server.ChaseEndCall(station)
     ChaseBootlegVoice.ChaseClearRoute(station.host)
     server.ChaseClearSpeech(station)
@@ -120,7 +180,10 @@ function ChaseBootlegServer.ChaseLeave(playerSource)
         end
         if station.host == playerSource then server.ChaseReplaceHost(station) changed = true end
         if station.caller and station.caller.source == playerSource then server.ChaseEndCall(station) changed = true end
-        if station.pendingCall and station.pendingCall.source == playerSource then server.ChaseDeclineCall(station, 'ended') changed = true end
+        local queue = server.ChasePendingCalls(station)
+        for index = #queue, 1, -1 do
+            if queue[index].source == playerSource then server.ChaseDeclineCall(station, 'ended', queue[index].callId) changed = true end
+        end
         if changed then server.ChaseReplicate(station) end
     end
 end
@@ -132,7 +195,9 @@ function ChaseBootlegServer.ChaseParticipantStation(playerSource)
             if cohost.source == playerSource then return station, 'cohost', cohost.identity end
         end
         if station.caller and station.caller.source == playerSource then return station, 'caller', station.caller.identity end
-        if station.pendingCall and station.pendingCall.source == playerSource then return station, 'pending', station.pendingCall.identity end
+        for _, entry in ipairs(server.ChasePendingCalls(station)) do
+            if entry.source == playerSource then return station, 'pending', entry.identity, entry end
+        end
     end
 end
 
@@ -220,9 +285,12 @@ function ChaseBootlegServer.ChasePosition(identity)
     return GetEntityCoords(GetPlayerPed(identity.source)), GetPlayerRoutingBucket(identity.source)
 end
 
-function ChaseBootlegServer.ChaseAtDepot(identity)
+function ChaseBootlegServer.ChaseAtDepot(identity, includeSpawn)
     local position, bucket = server.ChasePosition(identity)
-    if bucket ~= config.Depot.bucket or domain.ChaseDistance(position, config.Depot.position) > config.Depot.radius then
+    local nearCounter = domain.ChaseDistance(position, config.Depot.position) <= config.Depot.radius
+    local nearSpawn = includeSpawn == true and domain.ChaseDistance(position, config.Depot.spawn)
+        <= config.Depot.spawnClearance + config.Vehicle.operatorRange
+    if bucket ~= config.Depot.bucket or not (nearCounter or nearSpawn) then
         server.ChaseReject('depot_required', 'Visit the Signalworks studio depot to do that.')
     end
 end
@@ -355,6 +423,7 @@ function ChaseBootlegServer.ChaseParticipantAvailable(station, entry, role)
     if role == 'caller' then
         local reception = server.audible[entry.source]
         return reception ~= nil and reception.stationId == station.id
+            and GetPlayerRoutingBucket(entry.source) == station.bucket and Player(entry.source).state.radioActive ~= true
             and os.time() - entry.acceptedAt <= (config.Calls and config.Calls.maxOnAirSeconds or 600)
     end
     return ChaseBootlegFramework.ChaseCanBroadcast(identity) and domain.ChaseCanManage(station, identity.identifier)
@@ -369,6 +438,16 @@ function ChaseBootlegServer.ChaseHostAvailable(station)
     return true
 end
 
+function ChaseBootlegServer.ChasePendingCallAvailable(station, entry)
+    local identity = entry.identity
+    local reception = server.audible[entry.source]
+    return station.live and station.host ~= nil and server.ChaseCurrent(identity)
+        and ChaseBootlegFramework.ChaseIsAlive(identity) and GetPlayerRoutingBucket(entry.source) == station.bucket
+        and reception ~= nil and reception.stationId == station.id
+        and ChaseBootlegVoice.ChaseIsHostAvailable(entry.source) and Player(entry.source).state.radioActive ~= true
+        and os.time() < entry.createdAt + (config.Calls and config.Calls.ringSeconds or 30)
+end
+
 function ChaseBootlegServer.ChaseValidateParticipants(station)
     local cohosts = server.ChaseCoHosts(station)
     local changed = false
@@ -377,9 +456,12 @@ function ChaseBootlegServer.ChaseValidateParticipants(station)
     end
     while station.host and not server.ChaseHostAvailable(station) do server.ChaseReplaceHost(station) changed = true end
     if station.caller and not server.ChaseParticipantAvailable(station, station.caller, 'caller') then server.ChaseEndCall(station) changed = true end
-    if station.pendingCall and (not station.host or os.time() - station.pendingCall.createdAt > (config.Calls and config.Calls.ringSeconds or 30)) then
-        server.ChaseDeclineCall(station)
-        changed = true
+    local queue = server.ChasePendingCalls(station)
+    for index = #queue, 1, -1 do
+        if not server.ChasePendingCallAvailable(station, queue[index]) then
+            server.ChaseDeclineCall(station, 'ended', queue[index].callId)
+            changed = true
+        end
     end
     if changed then server.ChaseReplicate(station) end
 end
@@ -684,6 +766,7 @@ function ChaseBootlegServer.ChaseSnapshot(identity)
     server.ChaseRequireCurrent(identity)
     local mine = server.ChaseMine(identity.identifier)
     local requests = mine and ChaseBootlegDatabase.ChaseRequests(mine.id) or {}
+    local devices = ChaseBootlegReceivers and ChaseBootlegReceivers.ChaseSnapshot(identity) or nil
     server.ChaseRequireCurrent(identity)
     if mine and not domain.ChaseCanManage(mine, identity.identifier) then mine, requests = nil, {} end
     local stations, cartridges, crew = {}, {}, {}
@@ -718,10 +801,16 @@ function ChaseBootlegServer.ChaseSnapshot(identity)
     local voiceReady = ChaseBootlegVoice.ChaseIsReady()
     local canOperate = ChaseBootlegFramework.ChaseCanBroadcast(identity)
     local music, calls, talk = config.Music or {}, config.Calls or {}, config.Talk or {}
-    local studio, role = server.ChaseParticipantStation(identity.source)
+    local studio, role, _, callEntry = server.ChaseParticipantStation(identity.source)
     local call = { state = 'idle' }
     if role == 'caller' or role == 'pending' then
-        call = { state = role == 'caller' and 'onair' or 'ringing', stationId = studio.id, stationName = studio.name }
+        local entry = role == 'caller' and studio.caller or callEntry
+        call = { state = role == 'caller' and 'onair' or 'ringing', callId = entry.callId, stationId = studio.id, stationName = studio.name }
+        if role == 'pending' then
+            local view = server.ChasePendingCallView(entry)
+            call.queuePosition, call.queueCount = entry.queuePosition, #server.ChasePendingCalls(studio)
+            call.expiresAt, call.ringSeconds = view.expiresAt, view.ringSeconds
+        end
     end
     local mineView = mine and server.ChaseStationView(mine, identity.identifier) or nil
     if mineView then
@@ -730,17 +819,20 @@ function ChaseBootlegServer.ChaseSnapshot(identity)
             mineView.queue[#mineView.queue + 1] = { id = track.id, provider = track.provider, url = track.url, title = track.title, duration = track.duration }
         end
         mineView.autoplay = mine.autoplay == true
-        mineView.pendingCall = mine.pendingCall and { callId = mine.pendingCall.callId, callerName = mine.pendingCall.name,
-            expiresAt = mine.pendingCall.createdAt + (calls.ringSeconds or 30) } or nil
-        mineView.caller = mine.caller and { name = mine.caller.identity.name } or nil
+        mineView.pendingCalls = {}
+        for _, entry in ipairs(server.ChasePendingCalls(mine)) do
+            mineView.pendingCalls[#mineView.pendingCalls + 1] = server.ChasePendingCallView(entry)
+        end
+        mineView.pendingCall = mineView.pendingCalls[1]
+        mineView.caller = mine.caller and { name = mine.caller.identity.name, callId = mine.caller.callId } or nil
     end
     return {
         viewer = { name = identity.name, isPolice = config.Scanner.enabled and ChaseBootlegFramework.ChaseIsPolice(identity) or false,
             canCreate = mine == nil and canOperate, canOperate = canOperate, voiceReady = voiceReady,
             isHost = mine ~= nil and mine.host == identity.source, isCoHost = mine ~= nil and role == 'cohost', call = call },
-        stations = stations, mine = mineView,
+        stations = stations, mine = mineView, serverTime = os.time(),
         tunedStationId = tunedStationId, requests = requests, cartridges = cartridges, crew = crew, voiceReady = voiceReady,
-        devices = ChaseBootlegReceivers and ChaseBootlegReceivers.ChaseSnapshot(identity) or nil,
+        devices = devices,
         config = { stationPrice = config.StationPrice, maxTip = config.MaxTip,
             frequencyMin = config.Frequency.min, frequencyMax = config.Frequency.max, currency = config.Currency,
             powerModes = config.PowerModes, requestMaxLength = config.Requests.maxLength, broadcastJob = config.BroadcastJob,
@@ -748,7 +840,8 @@ function ChaseBootlegServer.ChaseSnapshot(identity)
             music = { enabled = config.Music ~= nil and music.enabled ~= false,
                 providers = { youtube = music.providers ~= nil and music.providers.youtube == true, soundcloud = music.providers ~= nil and music.providers.soundcloud == true },
                 maxQueue = music.maxQueue or 0, maxDurationSeconds = music.maxDurationSeconds or 0, minDurationSeconds = music.minDurationSeconds or 0 },
-            calls = { enabled = calls.enabled == true, ringSeconds = calls.ringSeconds or 30, acceptKey = calls.acceptKey or 'Y', declineKey = calls.declineKey or 'U' },
+            calls = { enabled = calls.enabled == true, ringSeconds = calls.ringSeconds or 30, maxPending = calls.maxPending or 5,
+                acceptKey = calls.acceptKey or 'Y', declineKey = calls.declineKey or 'U' },
             talk = { command = type(talk.command) == 'string' and talk.command or 'senoratalk', key = type(talk.key) == 'string' and talk.key or 'CAPITAL' } }
     }
 end

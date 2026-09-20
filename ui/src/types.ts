@@ -70,8 +70,20 @@ export type ChaseNowPlaying = {
 };
 export type ChaseCallState = {
   state: "idle" | "ringing" | "onair";
+  callId?: number;
   stationId?: number;
   stationName?: string;
+  queuePosition?: number;
+  queueCount?: number;
+  expiresAt?: number;
+  ringSeconds?: number;
+};
+export type ChasePendingCall = {
+  callId: number;
+  callerName: string;
+  createdAt?: number;
+  expiresAt: number;
+  ringSeconds?: number;
 };
 export type ChaseIncomingCall = {
   callId: number;
@@ -82,6 +94,7 @@ export type ChaseIncomingCall = {
   receivedAt: number;
   acceptKey?: string;
   declineKey?: string;
+  queueCount?: number;
 };
 export type ChaseDevices = {
   active: ChaseDevice | "none";
@@ -141,13 +154,11 @@ export type ChaseStation = {
   queue?: ChaseTrack[];
   autoplay?: boolean;
   musicVolume?: number;
-  pendingCall?: {
-    callId: number;
-    callerName: string;
-    expiresAt: number;
-  } | null;
+  pendingCall?: ChasePendingCall | null;
+  pendingCalls?: ChasePendingCall[];
   caller?: {
     name: string;
+    callId?: number;
   } | null;
 };
 export type ChaseRequest = {
@@ -161,6 +172,7 @@ export type ChaseRequest = {
   createdAt: number;
 };
 export type ChaseSnapshot = {
+  serverTime?: number;
   viewer: {
     name: string;
     isPolice: boolean;
@@ -219,6 +231,7 @@ export type ChaseSnapshot = {
     };
     calls?: {
       enabled: boolean;
+      maxPending?: number;
       ringSeconds: number;
       acceptKey: string;
       declineKey: string;

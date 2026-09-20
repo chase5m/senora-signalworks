@@ -13,8 +13,10 @@ export function ChaseNormalizeIncomingCall(
   if (!value || typeof value !== "object") return null;
   const chaseCall = value as Partial<ChaseIncomingCall>;
   if (
-    !Number.isFinite(chaseCall.callId) ||
-    !Number.isFinite(chaseCall.stationId)
+    !Number.isInteger(chaseCall.callId) ||
+    Number(chaseCall.callId) <= 0 ||
+    !Number.isInteger(chaseCall.stationId) ||
+    Number(chaseCall.stationId) <= 0
   )
     return null;
   return {
@@ -32,6 +34,9 @@ export function ChaseNormalizeIncomingCall(
       ? Math.max(1, Number(chaseCall.ringSeconds))
       : 30,
     receivedAt: Date.now(),
+    queueCount: Number.isInteger(chaseCall.queueCount)
+      ? Math.max(1, Number(chaseCall.queueCount))
+      : 1,
     acceptKey:
       typeof chaseCall.acceptKey === "string" && chaseCall.acceptKey.trim()
         ? chaseCall.acceptKey.trim()
@@ -67,7 +72,11 @@ export function ChaseCallPopup({
     function ChaseCallKeys(chaseEvent: KeyboardEvent) {
       const chaseTarget = chaseEvent.target as HTMLElement | null;
       if (
+        busy ||
+        chaseEvent.repeat ||
+        Date.now() - call.receivedAt >= call.ringSeconds * 1000 ||
         chaseEvent.defaultPrevented ||
+        chaseTarget?.isContentEditable ||
         chaseTarget?.tagName === "INPUT" ||
         chaseTarget?.tagName === "TEXTAREA" ||
         chaseTarget?.tagName === "SELECT"
@@ -84,7 +93,16 @@ export function ChaseCallPopup({
     }
     window.addEventListener("keydown", ChaseCallKeys);
     return () => window.removeEventListener("keydown", ChaseCallKeys);
-  }, [listenKeys, acceptKey, declineKey, action, call.callId]);
+  }, [
+    listenKeys,
+    acceptKey,
+    declineKey,
+    action,
+    call.callId,
+    call.receivedAt,
+    call.ringSeconds,
+    busy,
+  ]);
   const chaseRemaining = Math.max(
     0,
     Math.ceil(call.ringSeconds - (chaseNow - call.receivedAt) / 1000),
@@ -104,6 +122,9 @@ export function ChaseCallPopup({
             <span className="chase-eyebrow">INCOMING CALL</span>
             <strong>{call.callerName}</strong>
             <span>{call.stationName}</span>
+            {(call.queueCount || 0) > 1 ? (
+              <small>{call.queueCount} callers waiting</small>
+            ) : null}
           </div>
           <span className="chase-call-popup-timer" aria-live="off">
             {chaseRemaining}s
@@ -112,7 +133,7 @@ export function ChaseCallPopup({
         <div className="chase-call-popup-actions">
           <button
             className="chase-button chase-primary"
-            disabled={busy}
+            disabled={busy || chaseRemaining === 0}
             onClick={() =>
               void action("answerCall", { callId: call.callId, accept: true })
             }
@@ -123,7 +144,7 @@ export function ChaseCallPopup({
           </button>
           <button
             className="chase-button chase-danger"
-            disabled={busy}
+            disabled={busy || chaseRemaining === 0}
             onClick={() =>
               void action("answerCall", { callId: call.callId, accept: false })
             }
@@ -135,6 +156,77 @@ export function ChaseCallPopup({
         </div>
       </div>
     </div>
+  );
+}
+export function ChaseCallQueue({
+  station,
+  isHost,
+  action,
+  busy,
+}: {
+  station: ChaseStation;
+  isHost: boolean;
+  action: ChaseAction;
+  busy: boolean;
+}) {
+  const chaseCalls =
+    station.pendingCalls || (station.pendingCall ? [station.pendingCall] : []);
+  if (!station.canManage || chaseCalls.length === 0) return null;
+  return (
+    <section className="chase-call-queue" aria-label="Waiting callers">
+      <div className="chase-call-queue-heading">
+        <h3>
+          Waiting callers <span>{chaseCalls.length}</span>
+        </h3>
+        <p>
+          {!isHost
+            ? "The host manages incoming calls."
+            : station.caller
+              ? "End the current call before taking another."
+              : "Choose a listener to bring on air."}
+        </p>
+      </div>
+      <ol>
+        {chaseCalls.map((chaseCall) => (
+          <li key={chaseCall.callId}>
+            <span>
+              <ChaseIcon name="phone" size={18} />
+              <strong>{chaseCall.callerName}</strong>
+            </span>
+            <div>
+              <button
+                className="chase-button chase-primary"
+                aria-label={`Accept call from ${chaseCall.callerName}`}
+                disabled={
+                  busy || !isHost || Boolean(station.caller) || !station.micLive
+                }
+                onClick={() =>
+                  void action("answerCall", {
+                    callId: chaseCall.callId,
+                    accept: true,
+                  })
+                }
+              >
+                Accept
+              </button>
+              <button
+                className="chase-button chase-secondary"
+                aria-label={`Decline call from ${chaseCall.callerName}`}
+                disabled={busy || !isHost}
+                onClick={() =>
+                  void action("answerCall", {
+                    callId: chaseCall.callId,
+                    accept: false,
+                  })
+                }
+              >
+                Decline
+              </button>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 export function ChaseCallControls({
@@ -160,12 +252,21 @@ export function ChaseCallControls({
       <div className="chase-call-controls chase-call-ringing" role="status">
         <span>
           <ChaseIcon name="phone" size={17} />
-          Calling{chaseCall.stationName ? ` ${chaseCall.stationName}` : ""}…
+          Waiting for {chaseCall.stationName || "the host"}
+          {chaseCall.queuePosition
+            ? ` · ${chaseCall.queuePosition} in queue`
+            : "…"}
         </span>
         <button
           className="chase-button chase-secondary"
           disabled={busy}
-          onClick={() => void action("endCall", {}, "Call cancelled.")}
+          onClick={() =>
+            void action(
+              "endCall",
+              { callId: chaseCall.callId },
+              "Call cancelled.",
+            )
+          }
         >
           Cancel
         </button>
@@ -181,7 +282,9 @@ export function ChaseCallControls({
         <button
           className="chase-button chase-danger"
           disabled={busy}
-          onClick={() => void action("endCall", {}, "Call ended.")}
+          onClick={() =>
+            void action("endCall", { callId: chaseCall.callId }, "Call ended.")
+          }
         >
           Hang up
         </button>

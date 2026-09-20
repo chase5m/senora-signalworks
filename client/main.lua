@@ -1,6 +1,7 @@
 ChaseBootlegClient = { visible = false, view = 'listen', snapshot = nil, permissions = {} }
 
 local chaseRequestVersion = 0
+local chaseCallRevision, chaseCallState = 0, nil
 local chaseRefreshPending = false
 local chaseCurrentScanBlip = nil
 local chaseCurrentScanArea = nil
@@ -8,6 +9,7 @@ local chaseScanExpiry = 0
 local chaseNextLiveRefresh = 0
 local chasePermissionRequest = false
 local chasePendingCall, chaseCallAnswering = nil, false
+local chaseInputLoop = false
 local chaseCallMessages = {
     onair = { text = 'You are on the air', tone = 'success' },
     declined = { text = 'The host declined your call', tone = 'error' },
@@ -46,7 +48,15 @@ local function ChaseBootlegPrepareSnapshot(snapshot)
     return snapshot
 end
 
+local function ChaseBootlegApplyCallState(snapshot)
+    if type(snapshot) ~= 'table' or type(snapshot.viewer) ~= 'table' or not chaseCallState then return end
+    local call = {}
+    for key, value in pairs(chaseCallState) do call[key] = value end
+    snapshot.viewer.call = call
+end
+
 local function ChaseBootlegFetch(callbackName, ...)
+    local callRevision = chaseCallRevision
     local arguments = table.pack(...)
     local success, response = pcall(function()
         return lib.callback.await(callbackName, false, table.unpack(arguments, 1, arguments.n))
@@ -54,6 +64,7 @@ local function ChaseBootlegFetch(callbackName, ...)
     if not success or type(response) ~= 'table' then
         return ChaseBootlegError('The studio could not reach the server. Please try again.', 'connection')
     end
+    if response.ok and callRevision ~= chaseCallRevision then ChaseBootlegApplyCallState(response.data) end
     return response
 end
 
@@ -97,11 +108,35 @@ function ChaseBootlegClient.ChaseRefresh()
     end)
 end
 
+local function ChaseBootlegBlockGameplayInput()
+    for group = 0, 2 do
+        DisableAllControlActions(group)
+        EnableControlAction(group, 249, true)
+    end
+    DisablePlayerFiring(PlayerId(), true)
+end
+
+local function ChaseBootlegGuardInput()
+    ChaseBootlegBlockGameplayInput()
+    if chaseInputLoop then return end
+    chaseInputLoop = true
+    CreateThread(function()
+        while ChaseBootlegClient.visible or (chasePendingCall ~= nil
+            and not (ChaseBootlegPhone and ChaseBootlegPhone.open)
+            and not (ChaseBootlegDashboard and ChaseBootlegDashboard.ChaseActive())) do
+            ChaseBootlegBlockGameplayInput()
+            Wait(0)
+        end
+        chaseInputLoop = false
+    end)
+end
+
 local function ChaseBootlegCallFocus()
     if ChaseBootlegClient.visible then return end
     if ChaseBootlegPhone and ChaseBootlegPhone.open then return end
     if ChaseBootlegDashboard and ChaseBootlegDashboard.ChaseActive() then return end
     local popup = chasePendingCall ~= nil
+    if popup then ChaseBootlegGuardInput() end
     SetNuiFocus(popup, popup)
     SetNuiFocusKeepInput(popup)
 end
@@ -137,9 +172,9 @@ function ChaseBootlegClient.ChaseOpen(view)
     ChaseBootlegClient.visible = true
     local views = { listen = true, studio = true, scanner = true, directory = true }
     ChaseBootlegClient.view = views[view] and view or 'listen'
+    ChaseBootlegGuardInput()
     SetNuiFocus(true, true)
-    SetNuiFocusKeepInput(false)
-    if ChaseBootlegAudio.ChaseSetTalking then ChaseBootlegAudio.ChaseSetTalking(false) end
+    SetNuiFocusKeepInput(true)
     SendNUIMessage({ type = 'chase_bootleg:visibility', visible = true, view = ChaseBootlegClient.view, receiver = receiver })
     if not IsPedInAnyVehicle(PlayerPedId(), false) then
         LocalPlayer.state:set('chase_bootleg:device', ChaseBootlegClient.view == 'scanner' and 'scanner' or nil, true)
@@ -155,9 +190,9 @@ function ChaseBootlegClient.ChaseOpenPlaced(netId)
     if ChaseBootlegDashboard then ChaseBootlegDashboard.ChaseClose() end
     ChaseBootlegClient.visible = true
     ChaseBootlegClient.view = 'listen'
+    ChaseBootlegGuardInput()
     SetNuiFocus(true, true)
-    SetNuiFocusKeepInput(false)
-    if ChaseBootlegAudio.ChaseSetTalking then ChaseBootlegAudio.ChaseSetTalking(false) end
+    SetNuiFocusKeepInput(true)
     SendNUIMessage({ type = 'chase_bootleg:visibility', visible = true, view = 'listen', receiver = 'placed',
         placed = { netId = netId, stationId = state.stationId, frequency = state.frequency, label = state.label, ownerName = state.ownerName } })
     LocalPlayer.state:set('chase_bootleg:device', nil, true)
@@ -209,6 +244,9 @@ RegisterNUICallback('chase_bootleg:bootstrap', function(payload, callback)
 end)
 
 function ChaseBootlegClient.ChaseAction(action, data)
+    if action == 'answerCall' and chaseCallAnswering then
+        return ChaseBootlegError('A call answer is already being processed.', 'busy')
+    end
     chaseRequestVersion = chaseRequestVersion + 1
     local version = chaseRequestVersion
     data = data or {}
@@ -228,7 +266,9 @@ function ChaseBootlegClient.ChaseAction(action, data)
         local allowed, refusal = ChaseBootlegDevices.ChaseBeforeAction(action, data)
         if allowed == false then return refusal end
     end
+    if action == 'answerCall' then chaseCallAnswering = true end
     local response = ChaseBootlegFetch('chase_bootleg:server:action', action, data)
+    if action == 'answerCall' then chaseCallAnswering = false end
     if ChaseBootlegDevices and ChaseBootlegDevices.ChaseAfterAction then ChaseBootlegDevices.ChaseAfterAction(action, response) end
     if response.ok and action == 'scan' then
         ChaseBootlegShowScan(response.data)
@@ -290,9 +330,7 @@ local chaseDeclineKey = type(chaseCallConfig.declineKey) == 'string' and chaseCa
 
 local function ChaseBootlegAnswerCall(accept)
     if not chasePendingCall or chaseCallAnswering then return end
-    chaseCallAnswering = true
     local response = ChaseBootlegClient.ChaseAction('answerCall', { callId = chasePendingCall, accept = accept })
-    chaseCallAnswering = false
     if not response.ok then
         ChaseBootlegClient.ChaseNotify(response.error and response.error.message or 'The call could not be answered.', 'error')
     end
@@ -310,9 +348,14 @@ end)
 RegisterNetEvent('chase_bootleg:client:callState', function(call)
     if source ~= 65535 or type(call) ~= 'table' then return end
     local message = chaseCallMessages[call.state]
-    if not message then return end
+    if not message and call.state ~= 'ringing' then return end
+    chaseCallRevision = chaseCallRevision + 1
+    chaseCallState = call
+    ChaseBootlegApplyCallState(ChaseBootlegClient.snapshot)
     ChaseBootlegSendInterface({ type = 'chase_bootleg:callState', data = call })
-    lib.notify({ title = 'Senora Signalworks', description = message.text, type = message.tone })
+    if message then
+        lib.notify({ title = 'Senora Signalworks', description = message.text, type = message.tone })
+    end
 end)
 
 RegisterCommand('senoracallaccept', function() ChaseBootlegAnswerCall(true) end, false)

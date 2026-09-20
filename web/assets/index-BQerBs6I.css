@@ -8367,3 +8367,91 @@ label {
 .chase-app .chase-equipment-meter::-webkit-meter-bar {
   height: 100%;
 }
+
+.chase-call-queue {
+  min-width: 0;
+  margin-top: 20px;
+  border: 1px solid var(--chase-border, #3a4348);
+  border-radius: 5px;
+  background: var(--chase-surface, #10181c);
+}
+.chase-call-queue-heading {
+  padding: 12px 14px;
+}
+.chase-call-queue h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 18px;
+}
+.chase-call-queue h3 span {
+  color: var(--chase-accent, #ffc04b);
+  font: 14px var(--chase-mono);
+}
+.chase-call-queue p {
+  margin: 5px 0 0;
+  color: var(--chase-muted, #adb7bf);
+  font-size: 13px;
+}
+.chase-call-queue ol {
+  max-height: 190px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.chase-call-queue li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--chase-border, #3a4348);
+}
+.chase-call-queue li > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+}
+.chase-call-queue strong {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chase-call-queue li > div {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+.chase-call-queue .chase-button {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.chase-call-popup-heading small {
+  display: block;
+  color: var(--chase-accent, #ffc04b);
+  font-size: 12px;
+  margin-top: 4px;
+}
+.chase-phone .chase-call-queue li {
+  flex-wrap: wrap;
+}
+@media (max-width: 480px) {
+  .chase-call-queue li {
+    gap: 7px;
+    padding: 9px 10px;
+  }
+  .chase-call-queue li > span {
+    flex-basis: 100%;
+  }
+  .chase-call-queue li > div {
+    width: 100%;
+  }
+  .chase-call-queue .chase-button {
+    flex: 1;
+  }
+}

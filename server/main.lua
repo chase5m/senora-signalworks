@@ -235,6 +235,7 @@ local function ChaseValidateConfig()
     assert(music.defaultMode == 'dj' or music.defaultMode == 'autonomous', 'Music defaultMode must be dj or autonomous')
     assert(type(cohosts) == 'table' and domain.ChaseInteger(cohosts.maximum, 0, 16), 'CoHosts.maximum must be an integer from 0 to 16')
     assert(type(calls) == 'table' and type(calls.enabled) == 'boolean' and domain.ChaseInteger(calls.ringSeconds, 5, 300)
+        and (calls.maxPending == nil or domain.ChaseInteger(calls.maxPending, 1, 20))
         and domain.ChaseInteger(calls.cooldownSeconds, 0, 3600) and domain.ChaseInteger(calls.maxOnAirSeconds, 10, 86400)
         and type(calls.acceptKey) == 'string' and type(calls.declineKey) == 'string', 'Calls require enabled, timing integers and key names')
     local placed, carry = config.PlacedRadio, config.ReceiverVisuals and config.ReceiverVisuals.carry

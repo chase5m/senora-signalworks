@@ -1,4 +1,4 @@
-import { C as ChaseDetectProvider } from "./index-11p8wxRP.js";
+import { C as ChaseDetectProvider } from "./index-B3dQqjwU.js";
 let chaseSnapshot = {
   devices: {
     active: "buds",
@@ -104,6 +104,7 @@ let chaseSnapshot = {
       autoplay: false,
       musicVolume: 1,
       pendingCall: null,
+      pendingCalls: [],
       caller: null
     },
     {
@@ -216,7 +217,13 @@ let chaseSnapshot = {
       maxDurationSeconds: 3600,
       minDurationSeconds: 5
     },
-    calls: { enabled: true, ringSeconds: 30, acceptKey: "Y", declineKey: "U" },
+    calls: {
+      enabled: true,
+      ringSeconds: 30,
+      maxPending: 5,
+      acceptKey: "Y",
+      declineKey: "U"
+    },
     speech: { enabled: true, hud: true },
     talk: { command: "senoratalk", key: "CAPITAL" }
   },
@@ -243,6 +250,66 @@ let chaseSnapshot = {
   }
 };
 chaseSnapshot.mine = { ...chaseSnapshot.stations[0] };
+let chaseNextCallId = 100;
+let chaseOutgoingCallTimer;
+let chaseIncomingCallTimer;
+let chaseCallExpiryTimer;
+function ChasePreviewPublishSnapshot() {
+  const chaseMine = chaseSnapshot.mine;
+  if (chaseMine)
+    chaseSnapshot.stations = chaseSnapshot.stations.map((chaseStation) => chaseStation.id === chaseMine.id ? { ...chaseMine } : chaseStation);
+  chaseSnapshot.serverTime = Math.floor(Date.now() / 1e3);
+  ChasePreviewSpeech();
+  window.postMessage({ type: "chase_bootleg:snapshot", data: structuredClone(chaseSnapshot) }, "*");
+}
+function ChasePreviewSyncCallQueue() {
+  const chaseMine = chaseSnapshot.mine;
+  if (!chaseMine)
+    return;
+  const chaseNow = Math.floor(Date.now() / 1e3);
+  const chaseQueue = (chaseMine.pendingCalls || []).filter((chaseCall) => chaseCall.expiresAt > chaseNow);
+  chaseMine.pendingCalls = chaseQueue.map((chaseCall) => ({
+    ...chaseCall,
+    ringSeconds: chaseCall.expiresAt - chaseNow
+  }));
+  chaseMine.pendingCall = chaseMine.pendingCalls[0] || null;
+  const chaseHead = chaseSnapshot.viewer.isHost && chaseMine.micLive && !chaseMine.caller ? chaseMine.pendingCall : null;
+  window.postMessage({
+    type: "chase_bootleg:incomingCall",
+    data: chaseHead ? {
+      ...chaseHead,
+      stationId: chaseMine.id,
+      stationName: chaseMine.name,
+      queueCount: chaseQueue.length,
+      acceptKey: chaseSnapshot.config.calls?.acceptKey || "Y",
+      declineKey: chaseSnapshot.config.calls?.declineKey || "U"
+    } : null
+  }, "*");
+  window.clearTimeout(chaseCallExpiryTimer);
+  chaseCallExpiryTimer = void 0;
+  if (chaseQueue.length)
+    chaseCallExpiryTimer = window.setTimeout(() => {
+      ChasePreviewSyncCallQueue();
+      ChasePreviewPublishSnapshot();
+    }, Math.max(1, (Math.min(...chaseQueue.map((chaseCall) => chaseCall.expiresAt)) - Date.now() / 1e3) * 1e3));
+}
+function ChasePreviewClearStationCalls() {
+  window.clearTimeout(chaseIncomingCallTimer);
+  chaseIncomingCallTimer = void 0;
+  const chaseMine = chaseSnapshot.mine;
+  if (!chaseMine)
+    return;
+  chaseMine.pendingCalls = [];
+  chaseMine.caller = null;
+  ChasePreviewSyncCallQueue();
+}
+function ChasePreviewEndOutgoingCall() {
+  window.clearTimeout(chaseOutgoingCallTimer);
+  chaseOutgoingCallTimer = void 0;
+  const chaseCall = chaseSnapshot.viewer.call;
+  chaseSnapshot.viewer.call = { state: "idle" };
+  window.postMessage({ type: "chase_bootleg:callState", data: { ...chaseCall, state: "ended" } }, "*");
+}
 function ChasePreviewSpeech() {
   const chaseMine = chaseSnapshot.mine;
   const chaseTuned = chaseSnapshot.stations.find((chaseStation) => chaseStation.id === chaseSnapshot.tunedStationId);
@@ -424,18 +491,38 @@ async function ChasePreviewPost(endpoint, payload) {
         createdAt: Date.now()
       });
   } else if (chaseAction === "callStation") {
+    if (chaseSnapshot.viewer.isHost || chaseSnapshot.viewer.isCoHost || chaseSnapshot.viewer.call.state !== "idle")
+      throw new Error("Finish your current station microphone or call first.");
     const chaseStation = chaseSnapshot.stations.find((chaseItem) => chaseItem.id === chaseData.stationId);
     const chaseHeardId = chaseData.placedNetId !== void 0 ? ChasePreviewPlaced(chaseData).stationId : chaseSnapshot.tunedStationId;
-    if (!chaseStation?.micLive || chaseHeardId !== chaseStation.id)
+    if (!chaseStation?.live || !chaseStation.micLive || chaseHeardId !== chaseStation.id)
       throw new Error("Tune in to a station with an open microphone first.");
+    const chaseCallId = ++chaseNextCallId;
+    const chaseRingSeconds = chaseSnapshot.config.calls?.ringSeconds || 30;
     chaseSnapshot.viewer.call = {
       state: "ringing",
+      callId: chaseCallId,
       stationId: chaseStation.id,
-      stationName: chaseStation.name
+      stationName: chaseStation.name,
+      queuePosition: 1,
+      queueCount: 1,
+      expiresAt: Math.floor(Date.now() / 1e3) + chaseRingSeconds,
+      ringSeconds: chaseRingSeconds
     };
-    window.setTimeout(() => {
+    window.clearTimeout(chaseOutgoingCallTimer);
+    chaseOutgoingCallTimer = window.setTimeout(() => {
+      chaseOutgoingCallTimer = void 0;
+      if (chaseSnapshot.viewer.call.callId !== chaseCallId || chaseSnapshot.viewer.call.state !== "ringing")
+        return;
+      const chaseStillHeard = chaseData.placedNetId !== void 0 ? chaseSnapshot.devices?.placedNearby?.find((chaseRadio) => chaseRadio.netId === chaseData.placedNetId)?.stationId : chaseSnapshot.tunedStationId;
+      if (!chaseStation.live || !chaseStation.micLive || chaseStillHeard !== chaseStation.id) {
+        ChasePreviewEndOutgoingCall();
+        ChasePreviewPublishSnapshot();
+        return;
+      }
       chaseSnapshot.viewer.call = {
         state: "onair",
+        callId: chaseCallId,
         stationId: chaseStation.id,
         stationName: chaseStation.name
       };
@@ -443,19 +530,39 @@ async function ChasePreviewPost(endpoint, payload) {
         type: "chase_bootleg:callState",
         data: {
           state: "onair",
+          callId: chaseCallId,
           stationId: chaseStation.id,
           stationName: chaseStation.name
         }
       }, "*");
+      ChasePreviewPublishSnapshot();
     }, 2500);
   } else if (chaseAction === "endCall" && chaseSnapshot.viewer.call.state !== "idle") {
-    chaseSnapshot.viewer.call = { state: "idle" };
+    if (chaseData.callId !== void 0 && chaseData.callId !== chaseSnapshot.viewer.call.callId)
+      throw new Error("That call is no longer on the line.");
+    ChasePreviewEndOutgoingCall();
   } else if (chaseAction === "answerCall") {
     const chaseMine = ChasePreviewStation();
-    if (!chaseMine.pendingCall || chaseMine.pendingCall.callId !== chaseData.callId)
+    if (!chaseSnapshot.viewer.isHost || !chaseMine.micLive || !chaseMine.live || !chaseMine.canManage || chaseSnapshot.viewer.canOperate === false)
+      throw new Error("Only the primary host can answer calls.");
+    if (typeof chaseData.accept !== "boolean" || !Number.isSafeInteger(chaseData.callId) || Number(chaseData.callId) < 1)
+      throw new Error("Choose whether to accept or decline the call.");
+    if (chaseData.accept && chaseMine.caller?.callId === chaseData.callId)
+      return structuredClone(chaseSnapshot);
+    ChasePreviewSyncCallQueue();
+    const chasePending = chaseMine.pendingCalls?.find((chaseCall) => chaseCall.callId === chaseData.callId);
+    if (!chasePending)
       throw new Error("That call is no longer waiting.");
-    chaseMine.caller = chaseData.accept ? { name: chaseMine.pendingCall.callerName } : null;
-    chaseMine.pendingCall = null;
+    if (chaseData.accept && chaseMine.caller)
+      throw new Error("End the current caller before accepting another. This caller is still waiting.");
+    chaseMine.pendingCalls = chaseMine.pendingCalls?.filter((chaseCall) => chaseCall.callId !== chasePending.callId);
+    if (chaseData.accept)
+      chaseMine.caller = {
+        name: chasePending.callerName,
+        callId: chasePending.callId
+      };
+    ChasePreviewSyncCallQueue();
+    ChasePreviewPublishSnapshot();
   } else {
     const chaseMine = ChasePreviewStation();
     if (chaseAction === "updateStation") {
@@ -474,40 +581,54 @@ async function ChasePreviewPost(endpoint, payload) {
       chaseMine.stage = "parked";
       chaseMine.live = false;
       chaseMine.micLive = false;
+      chaseSnapshot.viewer.isHost = false;
+      ChasePreviewClearStationCalls();
     } else if (chaseAction === "broadcast") {
       chaseMine.live = Boolean(chaseData.enabled);
       chaseMine.stage = chaseMine.live ? "live" : "ready";
-      if (!chaseMine.live)
+      if (!chaseMine.live) {
         chaseMine.micLive = false;
+        chaseSnapshot.viewer.isHost = false;
+        ChasePreviewClearStationCalls();
+      }
     } else if (chaseAction === "microphone") {
+      if (chaseData.enabled && chaseSnapshot.viewer.call.state !== "idle")
+        throw new Error("Finish your current call before joining the studio.");
       chaseMine.micLive = Boolean(chaseData.enabled);
       chaseSnapshot.viewer.isHost = chaseMine.micLive;
-      if (!chaseMine.micLive)
+      window.clearTimeout(chaseIncomingCallTimer);
+      chaseIncomingCallTimer = void 0;
+      if (!chaseMine.micLive) {
         chaseMine.cohostNames = [];
-      if (chaseMine.micLive && !chaseMine.pendingCall)
-        window.setTimeout(() => {
-          if (!chaseMine.micLive || chaseMine.caller)
+        ChasePreviewClearStationCalls();
+      } else if (!chaseMine.pendingCalls?.length && !chaseMine.caller) {
+        chaseIncomingCallTimer = window.setTimeout(() => {
+          chaseIncomingCallTimer = void 0;
+          if (!chaseMine.live || !chaseMine.micLive || !chaseSnapshot.viewer.isHost)
             return;
-          chaseMine.pendingCall = {
-            callId: 7,
-            callerName: "Jules",
-            expiresAt: Math.floor(Date.now() / 1e3) + 30
-          };
-          window.postMessage({
-            type: "chase_bootleg:incomingCall",
-            data: {
-              callId: 7,
-              callerName: "Jules",
-              stationId: chaseMine.id,
-              stationName: chaseMine.name,
-              ringSeconds: 30,
-              acceptKey: "Y",
-              declineKey: "U"
-            }
-          }, "*");
+          const chaseNow = Math.floor(Date.now() / 1e3);
+          chaseMine.pendingCalls = ["Jules", "Mateo", "Nora"].slice(0, chaseSnapshot.config.calls?.maxPending || 5).map((chaseName) => ({
+            callId: ++chaseNextCallId,
+            callerName: chaseName,
+            createdAt: chaseNow,
+            expiresAt: chaseNow + (chaseSnapshot.config.calls?.ringSeconds || 30)
+          }));
+          ChasePreviewSyncCallQueue();
+          ChasePreviewPublishSnapshot();
         }, 4e3);
+      }
     } else if (chaseAction === "endCall") {
-      chaseMine.caller = null;
+      if (!chaseMine.canManage)
+        throw new Error("You do not manage this station.");
+      const chaseCallId = chaseData.callId ?? chaseMine.caller?.callId ?? chaseMine.pendingCalls?.[0]?.callId;
+      if (chaseMine.caller?.callId === chaseCallId && chaseMine.caller)
+        chaseMine.caller = null;
+      else if (chaseMine.pendingCalls?.some((chaseCall) => chaseCall.callId === chaseCallId))
+        chaseMine.pendingCalls = chaseMine.pendingCalls.filter((chaseCall) => chaseCall.callId !== chaseCallId);
+      else
+        throw new Error("That call is no longer on the line.");
+      ChasePreviewSyncCallQueue();
+      ChasePreviewPublishSnapshot();
     } else if (chaseAction === "setMode") {
       if (chaseData.mode !== "dj" && chaseData.mode !== "autonomous")
         throw new Error("Unknown station mode.");

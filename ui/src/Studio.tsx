@@ -1,3 +1,4 @@
+import { ChaseCallQueue } from "./Call";
 import {
   useEffect,
   useId,
@@ -320,7 +321,13 @@ export function ChaseStudioPeople({
           <button
             className="chase-text-button"
             disabled={busy || !station.canManage}
-            onClick={() => void action("endCall", {}, "Caller disconnected.")}
+            onClick={() =>
+              void action(
+                "endCall",
+                { callId: station.caller?.callId },
+                "Caller disconnected.",
+              )
+            }
           >
             Hang up caller
           </button>
@@ -709,6 +716,12 @@ function ChaseConsole({
             </p>
           ) : null}
         </div>
+        <ChaseCallQueue
+          station={station}
+          isHost={snapshot.viewer.isHost === true}
+          action={action}
+          busy={busy}
+        />
       </div>
       <div className="chase-studio-console-side">
         <ChaseTransmitter

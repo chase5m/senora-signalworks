@@ -23,6 +23,8 @@
 
 The built UI is included. Keep the resource folder named `chase_bootleg`.
 
+**Updating to 0.4.1:** reinstall the included [voice bridge](https://docs.chasedev.dev/signalworks/voice), even from 0.4.0. During maintenance, stop `chase_bootleg`, update the bridge, restart `pma-voice`, then start `chase_bootleg`. Keep your existing configuration; `Calls.maxPending` in `config/music.lua` defaults to five when omitted.
+
 ## UI development
 
 After editing `ui/src/`, rebuild the UI:

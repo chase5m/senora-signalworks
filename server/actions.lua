@@ -166,20 +166,28 @@ function ChaseBootlegActions.ChaseSpawnVan(identity)
     TriggerClientEvent('chase_bootleg:client:vanReady', identity.source, { netId = station.vehicleNetId, plate = plate })
 end
 
-function ChaseBootlegActions.ChaseStoreVan(identity)
-    local station = server.ChaseRequireStation(identity)
-    server.ChaseAtDepot(identity)
+local function ChaseStorageVehicle(identity, station)
+    server.ChaseAtDepot(identity, true)
     local vehicle = server.ChaseNearVan(identity, station, true)
     if station.stage ~= 'parked' then server.ChaseReject('pack_required', 'Pack the studio before storing the van.') end
-    if domain.ChaseDistance(GetEntityCoords(vehicle), config.Depot.position) > config.Depot.radius + config.Vehicle.operatorRange then
+    local position = GetEntityCoords(vehicle)
+    local nearCounter = domain.ChaseDistance(position, config.Depot.position) <= config.Depot.radius + config.Vehicle.operatorRange
+    local nearSpawn = domain.ChaseDistance(position, config.Depot.spawn) <= config.Depot.spawnClearance
+    if not (nearCounter or nearSpawn) then
         server.ChaseReject('depot_required', 'Bring the van into the depot.')
     end
     if server.ChaseHasOccupants(vehicle) then server.ChaseReject('van_occupied', 'Everyone must leave the van before storage.') end
+    return vehicle
+end
+
+function ChaseBootlegActions.ChaseStoreVan(identity)
+    local station = server.ChaseRequireStation(identity)
+    local vehicle = ChaseStorageVehicle(identity, station)
     ChaseBootlegDatabase.ChaseSaveBattery(station)
     server.ChaseRequireCurrent(identity)
-    server.ChaseAtDepot(identity)
-    server.ChaseNearVan(identity, station, true)
-    if server.ChaseHasOccupants(vehicle) then server.ChaseReject('van_occupied', 'Everyone must leave the van before storage.') end
+    if ChaseStorageVehicle(identity, station) ~= vehicle then
+        server.ChaseReject('van_changed', 'The studio van changed before it could be stored. Please try again.')
+    end
     server.ChaseRemoveVan(station)
 end
 
@@ -578,6 +586,8 @@ function ChaseBootlegActions.ChaseCallStation(identity, data)
     local calls = config.Calls
     if not calls or calls.enabled ~= true then server.ChaseReject('calls_unavailable', 'Listener calls are disabled on this server.') end
     if not domain.ChaseInteger(data.stationId, 1, 2147483647) then server.ChaseReject('invalid_station', 'Choose a station first.') end
+    server.ChaseRoutes()
+    server.ChaseRequireCurrent(identity)
     local station = server.stations[data.stationId]
     local reception = server.audible[identity.source]
     if not station or not reception or reception.stationId ~= station.id then server.ChaseReject('tune_required', 'Tune in to that station before calling.') end
@@ -585,46 +595,68 @@ function ChaseBootlegActions.ChaseCallStation(identity, data)
         ChaseBootlegReceivers.ChasePlaced(identity, data.placedNetId)
         if reception.emitterNetId ~= data.placedNetId then server.ChaseReject('tune_required', 'Stand beside that field radio while it plays the station before calling.') end
     end
-    if not station.live or not station.host then server.ChaseReject('host_unavailable', 'No host is on the air to take your call.') end
-    if station.caller or station.pendingCall then server.ChaseReject('line_busy', 'The station line is busy. Try again in a moment.') end
+    if not server.ChaseHostAvailable(station) or Player(station.host).state.radioActive == true then
+        server.ChaseReject('host_unavailable', 'No host is on the air to take your call.')
+    end
     if server.ChaseParticipantStation(identity.source) then server.ChaseReject('already_participating', 'You are already on a station microphone.') end
+    if GetPlayerRoutingBucket(identity.source) ~= station.bucket then server.ChaseReject('tune_required', 'Tune in to that station before calling.') end
+    if Player(identity.source).state.radioActive == true then server.ChaseReject('voice_unavailable', 'Finish your radio transmission before calling.') end
+    server.ChaseValidateParticipants(station)
+    local queue = server.ChasePendingCalls(station)
+    if #queue >= (calls.maxPending or 5) then server.ChaseReject('line_busy', 'The station call queue is full. Try again in a moment.') end
     server.ChaseRate(identity, 'callStation', calls.cooldownSeconds * 1000)
     ChaseRequireVoice(identity)
     local callId = server.ChaseNextCallId()
-    station.pendingCall = { callId = callId, source = identity.source, identity = identity, name = identity.name, createdAt = os.time() }
-    TriggerClientEvent('chase_bootleg:client:incomingCall', station.host, { callId = callId, callerName = identity.name,
-        stationId = station.id, stationName = station.name, ringSeconds = calls.ringSeconds })
+    queue[#queue + 1] = { callId = callId, source = identity.source, identity = identity, name = identity.name, createdAt = os.time() }
+    server.ChaseSyncCallQueue(station)
 end
 
 function ChaseBootlegActions.ChaseAnswerCall(identity, data)
     if type(data.accept) ~= 'boolean' or not domain.ChaseInteger(data.callId, 1, 9007199254740991) then
         server.ChaseReject('invalid_call', 'Choose whether to accept or decline the call.')
     end
+    server.ChaseRoutes()
+    server.ChaseRequireCurrent(identity)
     local station = ChaseHostedStation(identity)
-    local pending = station.pendingCall
-    if not pending or pending.callId ~= data.callId then server.ChaseReject('call_unavailable', 'That call is no longer waiting.') end
-    if not data.accept then return server.ChaseDeclineCall(station) end
+    if data.accept and station.caller and station.caller.callId == data.callId then return end
+    local pending, index = server.ChasePendingCall(station, data.callId)
+    if not pending then server.ChaseReject('call_unavailable', 'That call is no longer waiting.') end
+    if not data.accept then return server.ChaseDeclineCall(station, 'declined', data.callId) end
+    if station.caller then server.ChaseReject('line_busy', 'End the current caller before accepting another. This caller is still waiting.') end
+    if not server.ChaseHostAvailable(station) or Player(identity.source).state.radioActive == true then
+        server.ChaseReject('host_unavailable', 'Return to the live studio microphone before accepting a call.')
+    end
     local caller = pending.identity
-    local reception = server.audible[pending.source]
-    if not server.ChaseCurrent(caller) or not ChaseBootlegFramework.ChaseIsAlive(caller) or not reception or reception.stationId ~= station.id
-        or not ChaseBootlegVoice.ChaseIsHostAvailable(pending.source) then
-        server.ChaseDeclineCall(station, 'ended')
+    if not server.ChasePendingCallAvailable(station, pending) then
+        server.ChaseDeclineCall(station, 'ended', data.callId)
         server.ChaseReject('caller_unavailable', 'The caller is no longer available.')
     end
-    station.pendingCall = nil
+    table.remove(server.ChasePendingCalls(station), index)
     station.caller = { source = pending.source, identity = caller, callId = pending.callId, acceptedAt = os.time() }
-    TriggerClientEvent('chase_bootleg:client:incomingCall', identity.source, nil)
+    server.ChaseSyncCallQueue(station)
     server.ChaseCallState(station.caller, station, 'onair')
 end
 
-function ChaseBootlegActions.ChaseEndCall(identity)
-    local station, role = server.ChaseParticipantStation(identity.source)
-    if role == 'pending' then return server.ChaseDeclineCall(station, 'ended') end
-    if role == 'caller' then return server.ChaseEndCall(station) end
+function ChaseBootlegActions.ChaseEndCall(identity, data)
+    if data.callId ~= nil and not domain.ChaseInteger(data.callId, 1, 9007199254740991) then
+        server.ChaseReject('invalid_call', 'Choose the call to end.')
+    end
+    local station, role, _, pending = server.ChaseParticipantStation(identity.source)
+    local entry = role == 'pending' and pending or role == 'caller' and station.caller or nil
+    if entry then
+        if data.callId ~= nil and entry.callId ~= data.callId then server.ChaseReject('call_unavailable', 'That call is no longer on the line.') end
+        if role == 'pending' then return server.ChaseDeclineCall(station, 'ended', entry.callId) end
+        return server.ChaseEndCall(station)
+    end
     station = server.ChaseRequireStation(identity)
-    if station.caller then server.ChaseEndCall(station)
-    elseif station.pendingCall then server.ChaseDeclineCall(station)
-    else server.ChaseReject('call_unavailable', 'There is no caller on the line.') end
+    if data.callId ~= nil then
+        if station.caller and station.caller.callId == data.callId then return server.ChaseEndCall(station) end
+        if server.ChasePendingCall(station, data.callId) then return server.ChaseDeclineCall(station, 'ended', data.callId) end
+        server.ChaseReject('call_unavailable', 'That call is no longer on the line.')
+    end
+    if station.caller then return server.ChaseEndCall(station) end
+    if server.ChasePendingCalls(station)[1] then return server.ChaseDeclineCall(station) end
+    server.ChaseReject('call_unavailable', 'There is no caller on the line.')
 end
 
 function ChaseBootlegActions.ChaseRecharge(identity)

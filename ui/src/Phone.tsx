@@ -6,7 +6,7 @@ import {
   chaseDeviceLabels,
   ChasePlaceButton,
 } from "./Devices";
-import { ChaseCallControls } from "./Call";
+import { ChaseCallControls, ChaseCallQueue } from "./Call";
 import { ChaseSpeechIndicator } from "./Speech";
 import {
   ChaseCreateStation,
@@ -1057,6 +1057,12 @@ function ChasePhoneStudio({
         speech={speech ?? undefined}
         talk={talk}
         talkKey={talkKey}
+      />
+      <ChaseCallQueue
+        station={chaseMine}
+        isHost={snapshot.viewer.isHost === true}
+        action={action}
+        busy={busy}
       />
       <ChasePhoneSection
         eyebrow="Playlist"

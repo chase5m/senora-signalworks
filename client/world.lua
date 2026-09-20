@@ -5,7 +5,8 @@ local chaseDevices = {}
 local chaseFailedModels = {}
 local chaseAttachments = {}
 local chaseDepotBlip = nil
-local chaseTargetZone = nil
+local chaseTargetZones = {}
+local chaseReturnPending = false
 local chaseStopping = false
 
 local function ChaseBootlegLoadModel(name)
@@ -273,6 +274,41 @@ local function ChaseBootlegHelp(text)
     EndTextCommandDisplayHelp(0, false, true, -1)
 end
 
+local function ChaseBootlegCanReturnVan()
+    local player = PlayerPedId()
+    return not chaseStopping and not chaseReturnPending and ChaseBootlegClient.ChaseCanOpenStudio()
+        and not ChaseBootlegClient.visible and not IsEntityDead(player) and not IsPedInAnyVehicle(player, false)
+end
+
+local function ChaseBootlegReturnVan()
+    if not ChaseBootlegCanReturnVan() then return end
+    chaseReturnPending = true
+    local success, response = pcall(ChaseBootlegClient.ChaseAction, 'storeVan', {})
+    chaseReturnPending = false
+    if chaseStopping then return end
+    if success and type(response) == 'table' and response.ok then
+        ChaseBootlegClient.ChaseNotify('Your studio van has been returned to the depot.', 'success')
+    else
+        local message = success and type(response) == 'table' and type(response.error) == 'table' and response.error.message
+        ChaseBootlegClient.ChaseNotify(message or 'The van could not be returned. Please try again.', 'error')
+    end
+end
+
+CreateThread(function()
+    while not chaseStopping do
+        local vehicle = GetVehiclePedIsIn(PlayerPedId(), false)
+        local rig = chaseRigs[vehicle]
+        local sleep = 250
+        if rig and not rig.loading and DoesEntityExist(vehicle) then
+            for _, object in pairs(rig.objects) do
+                if DoesEntityExist(object) then DisableCamCollisionForEntity(object) end
+            end
+            sleep = 0
+        end
+        Wait(sleep)
+    end
+end)
+
 CreateThread(function()
     while not chaseStopping do
         local playerPosition = GetEntityCoords(PlayerPedId())
@@ -381,11 +417,16 @@ CreateThread(function()
                 if distance < nearestDistance then nearest = rig nearestDistance = distance end
             end
         end
-        local depot = ChaseBootlegConfig.Depot.position
-        local depotDistance = #(position - vector3(depot.x, depot.y, depot.z))
+        local depot = ChaseBootlegConfig.Depot
+        local depotDistance = #(position - vector3(depot.position.x, depot.position.y, depot.position.z))
+        local bayDistance = #(position - vector3(depot.spawn.x, depot.spawn.y, depot.spawn.z))
         if ChaseBootlegClient.ChaseCanOpenStudio() and not ChaseBootlegClient.visible
             and not IsEntityDead(player) and not IsPedInAnyVehicle(player, false) then
-            if nearest or depotDistance < 2.5 then
+            if bayDistance < depot.spawnClearance and ChaseBootlegCanReturnVan() then
+                sleep = 0
+                ChaseBootlegHelp('Press ~INPUT_CONTEXT~ to ~y~return your studio van~s~ to the depot')
+                if IsControlJustReleased(0, ChaseBootlegConfig.Interaction.control) then ChaseBootlegReturnVan() end
+            elseif nearest or depotDistance < 2.5 then
                 sleep = 0
                 ChaseBootlegHelp('Press ~INPUT_CONTEXT~ to open the ~y~Senora studio')
                 if IsControlJustReleased(0, ChaseBootlegConfig.Interaction.control) then ChaseBootlegClient.ChaseOpen('studio') end
@@ -409,12 +450,20 @@ CreateThread(function()
         SetBlipDisplay(chaseDepotBlip, 0)
     end
     if GetResourceState('ox_target') == 'started' and ChaseBootlegConfig.Interaction.target ~= 'none' then
-        chaseTargetZone = exports.ox_target:addSphereZone({
+        chaseTargetZones[#chaseTargetZones + 1] = exports.ox_target:addSphereZone({
             coords = vector3(depot.position.x, depot.position.y, depot.position.z),
             radius = 1.5,
             options = {{ name = 'chase_bootleg:depot', label = 'Open Senora depot', icon = 'fa-solid fa-radio',
                 canInteract = function() return ChaseBootlegClient.ChaseCanOpenStudio() end,
-                onSelect = function() ChaseBootlegClient.ChaseOpen('studio') end }},
+                onSelect = function() ChaseBootlegClient.ChaseOpen('studio') end },
+                { name = 'chase_bootleg:depot:return', label = 'Return studio van', icon = 'fa-solid fa-warehouse',
+                    canInteract = ChaseBootlegCanReturnVan, onSelect = ChaseBootlegReturnVan }},
+        })
+        chaseTargetZones[#chaseTargetZones + 1] = exports.ox_target:addSphereZone({
+            coords = vector3(depot.spawn.x, depot.spawn.y, depot.spawn.z),
+            radius = depot.spawnClearance,
+            options = {{ name = 'chase_bootleg:depot:bay:return', label = 'Return studio van', icon = 'fa-solid fa-warehouse',
+                canInteract = ChaseBootlegCanReturnVan, onSelect = ChaseBootlegReturnVan }},
         })
     end
     local visible = false
@@ -435,5 +484,7 @@ AddEventHandler('onClientResourceStop', function(resource)
     for _, device in pairs(chaseDevices) do if DoesEntityExist(device.object) then DeleteEntity(device.object) end end
     StopAnimTask(PlayerPedId(), 'cellphone@', 'cellphone_text_read_base', 3.0)
     if chaseDepotBlip then RemoveBlip(chaseDepotBlip) end
-    if chaseTargetZone and GetResourceState('ox_target') == 'started' then exports.ox_target:removeZone(chaseTargetZone) end
+    if GetResourceState('ox_target') == 'started' then
+        for _, zone in ipairs(chaseTargetZones) do exports.ox_target:removeZone(zone) end
+    end
 end)

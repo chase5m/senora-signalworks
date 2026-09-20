@@ -41,9 +41,15 @@ function ChaseNormalizeStation(station: ChaseStation): ChaseStation {
         ? undefined
         : ChaseNormalizeList(station.queue),
     nowPlaying: station.nowPlaying ?? null,
+    pendingCalls:
+      station.pendingCalls === undefined
+        ? station.pendingCall
+          ? [station.pendingCall]
+          : []
+        : ChaseNormalizeList(station.pendingCalls),
   };
 }
-function ChaseNormalizeCall(value: unknown): ChaseCallState {
+export function ChaseNormalizeCall(value: unknown): ChaseCallState {
   const chaseCall = value as Partial<ChaseCallState> | undefined;
   if (
     chaseCall &&
@@ -52,6 +58,22 @@ function ChaseNormalizeCall(value: unknown): ChaseCallState {
   )
     return {
       state: chaseCall.state,
+      callId:
+        Number.isInteger(chaseCall.callId) && Number(chaseCall.callId) > 0
+          ? chaseCall.callId
+          : undefined,
+      queuePosition: Number.isInteger(chaseCall.queuePosition)
+        ? chaseCall.queuePosition
+        : undefined,
+      queueCount: Number.isInteger(chaseCall.queueCount)
+        ? chaseCall.queueCount
+        : undefined,
+      expiresAt: Number.isFinite(chaseCall.expiresAt)
+        ? chaseCall.expiresAt
+        : undefined,
+      ringSeconds: Number.isFinite(chaseCall.ringSeconds)
+        ? chaseCall.ringSeconds
+        : undefined,
       stationId: Number.isFinite(chaseCall.stationId)
         ? chaseCall.stationId
         : undefined,

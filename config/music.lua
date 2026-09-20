@@ -18,6 +18,8 @@ ChaseBootlegConfig.CoHosts = { maximum = 3 }
 ChaseBootlegConfig.Calls = {
     enabled = true,
     ringSeconds = 30,
+    -- Waiting callers are queued independently; only one caller is on air at a time. Limit: 1-20.
+    maxPending = 5,
     cooldownSeconds = 20,
     maxOnAirSeconds = 600,
     acceptKey = 'Y',

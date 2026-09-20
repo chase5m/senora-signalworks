@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1
+
+- Fixed station push-to-talk and voice input while the tablet is open.
+- Fixed overlapping UI and keyboard call answers.
+- Added a waiting-call queue: five callers by default, one on air at a time.
+- Van equipment no longer blocks the driving camera.
+- Return the packed studio van at its spawn bay or the depot counter.
+
+**Upgrading:** reinstall the included [pma-voice bridge](https://docs.chasedev.dev/signalworks/voice), restart `pma-voice`, then start `chase_bootleg`.
+
 ## 0.4.0
 
 - New amber studio UI, listener pages, equipment checklist and directional scanner.

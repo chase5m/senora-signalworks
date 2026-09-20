@@ -483,6 +483,7 @@ CreateThread(function()
                 ChaseBootlegDashboard.ChaseClose()
             else
                 DisableAllControlActions(0)
+                EnableControlAction(0, 249, true)
                 SetEntityLocallyInvisible(PlayerPedId())
                 local x, y = GetNuiCursorPosition()
                 local cursor = { x = x, y = y }

@@ -24,6 +24,7 @@ import {
   ChaseFrequency,
   ChaseNormalizePlaced,
   ChaseNormalizeSnapshot,
+  ChaseNormalizeCall,
   ChasePost,
   chasePreview,
   chasePhone,
@@ -115,6 +116,7 @@ export function ChaseApp() {
   const chasePreviewTimerRef = useRef<number | undefined>(undefined);
   const chaseViewRef = useRef<ChaseView>("listen");
   const chaseGenerationRef = useRef(0);
+  const chaseCallRevisionRef = useRef(0);
   const chasePanelRef = useRef<HTMLDivElement | null>(null);
   const chaseMainRef = useRef<HTMLElement | null>(null);
   const chaseTalkQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -244,7 +246,7 @@ export function ChaseApp() {
     [ChaseNotify],
   );
   const ChaseApplySnapshot = useCallback(
-    (data: unknown) => {
+    (data: unknown, callRevision?: number) => {
       const chaseData = ChaseNormalizeSnapshot(data);
       chaseSetSnapshot(chaseData);
       if (!chaseData.mine || chaseData.viewer.canOperate === false)
@@ -256,7 +258,11 @@ export function ChaseApp() {
         chaseSetSpeechHud(chaseData.config.speech.hud !== false);
       }
       chaseSetError("");
-      chaseSetCallOverride(null);
+      if (
+        callRevision === undefined ||
+        callRevision === chaseCallRevisionRef.current
+      )
+        chaseSetCallOverride(null);
       if (typeof chaseData.volume === "number") {
         const chaseValue = Math.max(0, Math.min(100, chaseData.volume));
         chaseSetVolume(chaseValue);
@@ -277,6 +283,7 @@ export function ChaseApp() {
   );
   const ChaseBootstrap = useCallback(async () => {
     const chaseGeneration = ++chaseGenerationRef.current;
+    const chaseCallRevision = chaseCallRevisionRef.current;
     chaseSetLoading(true);
     chaseSetError("");
     try {
@@ -284,7 +291,7 @@ export function ChaseApp() {
         view: chasePhone ? "listen" : chaseViewRef.current,
       });
       if (chaseGeneration === chaseGenerationRef.current)
-        ChaseApplySnapshot(chaseData);
+        ChaseApplySnapshot(chaseData, chaseCallRevision);
     } catch (chaseFailure) {
       if (chaseGeneration === chaseGenerationRef.current)
         chaseSetError(ChaseError(chaseFailure));
@@ -311,6 +318,7 @@ export function ChaseApp() {
     ) => {
       if (chaseBusyRef.current) return false;
       const chaseGeneration = ++chaseGenerationRef.current;
+      const chaseCallRevision = chaseCallRevisionRef.current;
       chaseBusyRef.current = true;
       chaseSetLoading(false);
       chaseSetBusy(true);
@@ -321,8 +329,11 @@ export function ChaseApp() {
           data,
         });
         if (chaseGeneration === chaseGenerationRef.current)
-          ChaseApplySnapshot(chaseData);
-        if (action === "answerCall") chaseSetIncomingCall(null);
+          ChaseApplySnapshot(chaseData, chaseCallRevision);
+        if (action === "answerCall")
+          chaseSetIncomingCall((current) =>
+            current?.callId === data.callId ? null : current,
+          );
         if (message) ChaseNotify(message, "success");
         if (action === "pickupRadio" && chaseReceiver === "placed")
           void ChaseClose();
@@ -347,6 +358,20 @@ export function ChaseApp() {
     },
     [ChaseNotify],
   );
+  useEffect(() => {
+    function ChaseReleaseTalk() {
+      ChaseTalk(false);
+    }
+    function ChaseVisibilityChanged() {
+      if (document.hidden) ChaseReleaseTalk();
+    }
+    window.addEventListener("blur", ChaseReleaseTalk);
+    document.addEventListener("visibilitychange", ChaseVisibilityChanged);
+    return () => {
+      window.removeEventListener("blur", ChaseReleaseTalk);
+      document.removeEventListener("visibilitychange", ChaseVisibilityChanged);
+    };
+  }, [ChaseTalk]);
   async function ChaseSaveVolume() {
     try {
       await ChasePost("volume", { volume: chaseVolumeRef.current });
@@ -554,20 +579,14 @@ export function ChaseApp() {
       } else if (chaseData.type === "chase_bootleg:incomingCall") {
         chaseSetIncomingCall(ChaseNormalizeIncomingCall(chaseData.data));
       } else if (chaseData.type === "chase_bootleg:callState") {
-        const chaseState = chaseData.data?.state;
-        if (chaseState === "onair" || chaseState === "ringing")
-          chaseSetCallOverride({
-            state: chaseState,
-            stationId: Number.isFinite(chaseData.data.stationId)
-              ? chaseData.data.stationId
-              : undefined,
-            stationName:
-              typeof chaseData.data.stationName === "string"
-                ? chaseData.data.stationName
-                : undefined,
-          });
-        else if (["idle", "declined", "ended"].includes(chaseState))
-          chaseSetCallOverride({ state: "idle" });
+        if (
+          !["ringing", "onair", "ended", "declined"].includes(
+            chaseData.data?.state,
+          )
+        )
+          return;
+        chaseCallRevisionRef.current += 1;
+        chaseSetCallOverride(ChaseNormalizeCall(chaseData.data));
       } else if (
         chaseData.type === "chase_bootleg:audio" &&
         (chaseData.provider === "youtube" ||

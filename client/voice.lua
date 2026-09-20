@@ -333,7 +333,9 @@ CreateThread(function()
     while not chaseSpeechStopping do
         local success, version = ChaseBootlegCallVoice('ChaseBootlegBridgeVersion')
         local current = success and version == 3
-        local gated = current and ChaseBootlegCallVoice('ChaseBootlegSetTalking', chaseTalkPressed)
+        local pttSuccess, pttVersion = ChaseBootlegCallVoice('ChaseBootlegPttVersion')
+        local gated = current and pttSuccess and pttVersion == 1
+            and ChaseBootlegCallVoice('ChaseBootlegSetTalking', chaseTalkPressed)
         if current and not gated and not chaseBridgeNotice then
             chaseBridgeNotice = true
             print('[chase_bootleg] The installed pma-voice bridge cannot gate station push-to-talk. Reinstall it with install_voice_bridge.py (https://docs.chasedev.dev/signalworks/voice) and restart pma-voice.')

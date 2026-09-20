@@ -9,6 +9,7 @@ local chaseSubmixes = {}
 local chaseBridgeActive = false
 local chaseLastRoute = false
 local chaseTalkPressed = false
+local chaseTalkLoop = false
 local chaseOriginalAddTargets = addVoiceTargets
 local chaseOriginalToggleVoice = toggleVoice
 local chaseOriginalCallChannel = setCallChannel
@@ -23,7 +24,8 @@ local function ChaseBootlegMicOpen()
     return chaseBridgeActive and not radioPressed and next(callData or {}) == nil
         and (tonumber(state.callChannel) or 0) == 0 and not state.disableProximity
         and state.isDead ~= true and state.dead ~= true and state.inlaststand ~= true
-        and not IsEntityDead(PlayerPedId()) and GetResourceState('chase_bootleg') == 'started'
+        and not IsEntityDead(PlayerPedId()) and MumbleIsConnected()
+        and GetResourceState('chase_bootleg') == 'started'
 end
 
 local function ChaseBootlegCanTransmit()
@@ -153,6 +155,22 @@ local function ChaseBootlegInterrupt()
     TriggerEvent('chase_bootleg:pma:interrupted')
 end
 
+local function ChaseBootlegStartTalking()
+    if chaseTalkLoop or not ChaseBootlegCanTransmit() then return end
+    chaseTalkLoop = true
+    CreateThread(function()
+        while ChaseBootlegCanTransmit() do
+            SetControlNormal(0, 249, 1.0)
+            SetControlNormal(1, 249, 1.0)
+            SetControlNormal(2, 249, 1.0)
+            Wait(0)
+        end
+        chaseTalkLoop = false
+        if chaseBridgeActive and not ChaseBootlegMicOpen() then ChaseBootlegInterrupt() end
+        ChaseBootlegSyncTargets()
+    end)
+end
+
 local function ChaseBootlegSetCallChannel(channel)
     if tonumber(channel) and tonumber(channel) ~= 0 then ChaseBootlegInterrupt() end
     return chaseOriginalCallChannel(channel)
@@ -172,6 +190,7 @@ toggleVoice = ChaseBootlegToggleVoice
 setCallChannel = ChaseBootlegSetCallChannel
 
 exports('ChaseBootlegBridgeVersion', function() return 3 end)
+exports('ChaseBootlegPttVersion', function() return 1 end)
 
 exports('ChaseBootlegSpeechState', function()
     if not ChaseBootlegBridgeAllowed() then return false end
@@ -194,6 +213,7 @@ exports('ChaseBootlegSetTalking', function(pressed)
     if not ChaseBootlegBridgeAllowed() or type(pressed) ~= 'boolean' then return false end
     chaseTalkPressed = pressed
     ChaseBootlegSyncTargets()
+    ChaseBootlegStartTalking()
     return true
 end)
 
